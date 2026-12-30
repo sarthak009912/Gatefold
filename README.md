@@ -1,36 +1,51 @@
-# Gatefold
+<div align="center">
+  <img src="assets/gatefold.png" width="96" height="96" alt="">
+  <h1>Gatefold</h1>
+  <p>A desktop music player for Windows 11.</p>
+  <p><strong><a href="https://github.com/sarthak009912/Gatefold/releases/latest">Download for Windows x64</a></strong> &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a> &nbsp; · &nbsp; <a href="https://github.com/sarthak009912/Gatefold/issues">Report an issue</a></p>
+</div>
 
-A desktop music player built in Rust with GPUI Kit and GPUI Fast. Home uses online chart metadata and artwork. Your liked songs, personal playlists and settings live on this device. On Windows, Gatefold uses `%LOCALAPPDATA%\Gatefold`.
+Gatefold keeps the music playing while you browse. Start a song, open an album, or look through an artist’s releases. The player stays in view, with the waveform, queue, and volume controls always within reach.
 
-## Run on Windows 11
+## Get started
 
-Use current stable Rust for x86-64 MSVC, Visual Studio Build Tools with **Desktop development with C++**, and a Windows SDK that includes the Direct3D shader compiler `fxc.exe`. Clone or extract the repository to a short local path. Open the Gatefold folder and double-click `Run-Gatefold.cmd`. The launcher uses Cargo and keeps the window open if the build fails. The first build needs an internet connection.
+Download the Windows x64 ZIP from [Releases](https://github.com/sarthak009912/Gatefold/releases/latest), extract it, and open `Gatefold.exe`. The app is portable. You’ll need an internet connection to browse the catalog and stream music.
 
-Alternatively, run the following in PowerShell from the folder containing Cargo.toml.
+Press **Ctrl+K** to find a song, artist, or album. Use the arrow keys to move through results and **Enter** to open a selection. Press **Esc** to return to the page you were browsing.
+
+## Listening in Gatefold
+
+- **Home** pairs featured tracks with new releases and recent plays. The colors follow the artwork as you browse.
+- **Library** keeps your liked songs and playlists on this computer. Use the **+** beside a playing track to add it to a playlist.
+- **Now playing** opens when you click the cover in the player. Drag the waveform to seek, or click a line of synced lyrics to jump to that part of the song.
+- **Up next** shows what’s coming. Turn on autoplay radio to keep listening when the queue runs out.
+
+Open **Settings** at the bottom of the sidebar to change audio quality, autoplay, or motion preferences.
+
+## Your data
+
+Gatefold stores playlists, liked songs, settings, and cached data in `%LOCALAPPDATA%\Gatefold`. Back up this folder before moving to another PC. The greeting uses your Windows username locally.
+
+Search queries and playback requests go to YouTube Music and YouTube. Gatefold also sends track details to LRCLIB to look up lyrics. Catalog access, streaming, and synced lyrics depend on provider availability and your region.
+
+## Build from source
+
+Gatefold is written in Rust using GPUI. On Windows 11, install stable Rust for x64 MSVC, Visual Studio Build Tools with **Desktop development with C++**, and the Windows SDK with `fxc.exe`.
+
+From the repository root, run the following in PowerShell.
 
 ```powershell
 cargo run --locked --target x86_64-pc-windows-msvc
 ```
 
-The first run downloads and compiles dependencies. GPUI Fast finds the shader compiler from the Windows SDK. If detection fails, set `GPUI_FXC_PATH` to the full path of the SDK's `fxc.exe` before running Cargo. Cargo may report unmatched dev profile entries for `gpui`, `gpui-pre` and `rustybuzz`. Those requested entries are retained for compatibility. The active Fast packages have their own optimized entries.
+You can also double-click `Run-Gatefold.cmd`. For an optimized build, run `cargo build --release --locked --target x86_64-pc-windows-msvc`.
 
-For a release build, run `cargo build --release --locked --target x86_64-pc-windows-msvc`. The executable is `target\x86_64-pc-windows-msvc\release\gatefold.exe`.
+## Contributing
 
-## Using Gatefold
+[Open an issue](https://github.com/sarthak009912/Gatefold/issues) to report a bug or propose a change. For bugs, include the Gatefold version, your Windows version, and steps to reproduce the problem. Remove usernames and other personal details from screenshots and logs.
 
-- Home cycles through featured tracks every eight seconds. Select a dot or arrow to switch tracks manually. Turning on Reduce motion stops automatic rotation.
-- Type in the search field below the title bar or press Ctrl+K. Switch between Songs, Artists and Albums. Use Up, Down and Enter to select a result. Clear the field or press Escape to return. Playing a result keeps the list open.
-- Open Settings at the bottom of the sidebar. Click the Gatefold logo to collapse or expand the sidebar.
-- Create a personal playlist in the sidebar. Open it and select Add songs, or use the plus beside a playing track. The public catalog and your playlists are separate.
-- Click the dock artwork to expand the player. Drag the waveform to seek. Select a timed lyric line to jump to it. Hide lyrics centers the player. Some tracks have plain lyrics or no lyrics.
-- The online catalog, artwork, streams and timed lyrics depend on provider availability. Metadata searches use the existing YouTube Music integration. The player also checks LRCLIB when timed lines are missing. Search queries and track details are sent to the relevant providers.
+Before submitting a pull request, run `cargo fmt --all -- --check` and `cargo test --locked --target x86_64-pc-windows-msvc`.
 
-## Verification
+## License
 
-```powershell
-cargo fmt --all -- --check
-cargo build --locked --target x86_64-pc-windows-msvc
-cargo test --locked --target x86_64-pc-windows-msvc
-```
-
-Add `-- --include-ignored --nocapture` to the test command to include live chart and search metadata checks. They require network access and can vary with region and availability.
+Gatefold is available under the [MIT License](LICENSE).

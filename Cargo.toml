@@ -1,6 +1,8 @@
 [package]
 name = "gatefold"
 version = "0.1.0"
+description = "A desktop music player for Windows 11"
+license = "MIT"
 edition = "2024"
 publish = false
 
