@@ -1,4 +1,5 @@
 /target/
+/Run-Gatefold.cmd
 /.cargo/config.toml
 /.cargo/config
 /screenshots/

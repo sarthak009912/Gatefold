@@ -1,1 +1,31 @@
 1 ICON "gatefold.ico"
+1 RCDATA "../LICENSE"
+
+#define GF_STRING_INNER(x) #x
+#define GF_STRING(x) GF_STRING_INNER(x)
+#define GF_VERSION GF_STRING(GF_MAJOR) "." GF_STRING(GF_MINOR) "." GF_STRING(GF_PATCH)
+
+1 VERSIONINFO
+FILEVERSION GF_MAJOR,GF_MINOR,GF_PATCH,0
+PRODUCTVERSION GF_MAJOR,GF_MINOR,GF_PATCH,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Gatefold Music Player"
+            VALUE "FileVersion", GF_VERSION
+            VALUE "InternalName", "Gatefold"
+            VALUE "OriginalFilename", "Gatefold.exe"
+            VALUE "ProductName", "Gatefold"
+            VALUE "ProductVersion", GF_VERSION
+            VALUE "LegalCopyright", "Copyright (c) 2026 Gatefold contributors"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
