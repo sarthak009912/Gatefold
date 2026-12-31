@@ -1852,18 +1852,20 @@ dependencies = [
 
 [[package]]
 name = "gatefold"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "embed-resource",
  "gpui-fast-platform",
  "gpui-kit",
  "image",
+ "raw-window-handle",
  "reqwest",
  "rodio",
  "serde",
  "serde_json",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

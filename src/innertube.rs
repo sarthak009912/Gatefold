@@ -290,6 +290,10 @@ fn ensure_disk_loaded() {
 pub fn load_cached_home() -> Option<CollectionPage> {
     ensure_disk_loaded();
     let mut page = STATE.lock().unwrap().disk.home.clone()?;
+    // Old Home snapshots contain an unmarked local ranking.
+    if !page.shelves.iter().any(|s| s.title == GLOBAL_CHART) {
+        return None;
+    }
     remove_playlist_suggestions(&mut page);
     (!page.tracks.is_empty() || !page.shelves.is_empty()).then_some(page)
 }
@@ -650,7 +654,6 @@ fn post_music(endpoint: &str, mut body: Value, fields: &str) -> Result<Value> {
         "clientName": "WEB_REMIX",
         "clientVersion": WEB_REMIX_VERSION,
         "hl": "en",
-        "gl": "IN",
     });
     if let Some(v) = &vd {
         client["visitorData"] = json!(v);
@@ -1113,12 +1116,16 @@ fn pick_audio(
     })
 }
 
+const GLOBAL_CHART: &str = "Trending worldwide";
+
 pub fn is_trending(title: &str) -> bool {
     let title = title.trim().to_ascii_lowercase();
     matches!(
         title.as_str(),
-        "trending" | "top songs" | "trending songs" | "trending in india"
+        "trending" | "top songs" | "trending songs" | "trending worldwide"
     ) || title.starts_with("trending 20 ")
+        || title.starts_with("trending in ")
+        || title.starts_with("daily top music videos")
 }
 
 // A chart video and its soundtrack release often have different IDs and credits.
@@ -1132,13 +1139,12 @@ pub fn home_title(title: &str) -> String {
         .to_owned()
 }
 
-// Older caches named the Explore ranking "Top songs". Never mix unrelated
-// recommendations into a short chart just to reach five slides.
+// Only an explicitly global chart can supply ranked slides.
 pub fn featured(page: &CollectionPage) -> (Vec<Track>, bool) {
     let chart = page
         .shelves
         .iter()
-        .find(|s| is_trending(&s.title) && !s.tracks.is_empty());
+        .find(|s| s.title == GLOBAL_CHART && !s.tracks.is_empty());
     let source = chart.map_or(&page.tracks, |s| &s.tracks);
     let mut ids = HashSet::new();
     let mut titles = HashSet::new();
@@ -1174,7 +1180,7 @@ pub fn load_home() -> Result<CollectionPage> {
         let explore = s.spawn(|| load(json!({"browseId":"FEmusic_explore"})));
         let home = s.spawn(|| load(json!({"browseId":"FEmusic_home"})));
         let charts = s.spawn(|| {
-            load(json!({"browseId":"FEmusic_charts","formData":{"selectedValues":["IN"]}}))
+            load(json!({"browseId":"FEmusic_charts","formData":{"selectedValues":["ZZ"]}}))
         });
         (
             explore.join().ok().and_then(Result::ok),
@@ -1189,25 +1195,33 @@ pub fn load_home() -> Result<CollectionPage> {
     for root in [explore_res, home_res, charts_res].into_iter().flatten() {
         parse_shelves(&root, &mut page, &mut seen_tracks, &mut seen_cards);
     }
-    // Explore normally inlines the ranking linked by Charts. Only fetch
-    // the chart playlist separately when the inline results are missing.
-    if !page
+    // Explore can inline a country ranking even when Charts requests worldwide.
+    page.shelves.retain(|s| !is_trending(&s.title));
+    let global = page
         .shelves
         .iter()
-        .any(|s| is_trending(&s.title) && !s.tracks.is_empty())
-        && let Some(chart) = page
-            .shelves
+        .flat_map(|s| &s.cards)
+        .filter(|c| c.kind == "Playlist" && c.title.to_ascii_lowercase().contains("global"))
+        .collect::<Vec<_>>();
+    let mut chart_tracks = Vec::new();
+    for prefix in ["daily top music videos", "top 100 music videos"] {
+        if let Some(chart) = global
             .iter()
-            .flat_map(|s| &s.cards)
-            .find(|c| c.kind == "Playlist" && is_trending(&c.title))
-        && let Ok(tracks) = browse(&chart.browse_id, chart.params.as_deref())
-        && !tracks.is_empty()
-    {
+            .find(|c| c.title.to_ascii_lowercase().starts_with(prefix))
+            && let Ok(tracks) = browse(&chart.browse_id, chart.params.as_deref())
+            && !tracks.is_empty()
+        {
+            chart_tracks = tracks;
+            break;
+        }
+    }
+    if !chart_tracks.is_empty() {
+        chart_tracks.truncate(30);
         page.shelves.insert(
             0,
             Shelf {
-                title: chart.title.clone(),
-                tracks,
+                title: GLOBAL_CHART.into(),
+                tracks: chart_tracks,
                 ..Default::default()
             },
         );
@@ -1252,9 +1266,7 @@ pub fn load_home() -> Result<CollectionPage> {
     );
     // Chart playlist links are useful for ranking lookup, never personal data.
     remove_playlist_suggestions(&mut page);
-    if featured(&page).1 || load_cached_home().is_none_or(|cache| !featured(&cache).1) {
-        save_disk_cache(Some(&page));
-    }
+    save_disk_cache(Some(&page));
     Ok(page)
 }
 
@@ -2509,11 +2521,13 @@ mod home_tests {
         };
         assert!(!featured(&page).1);
         page.shelves.push(Shelf {
-            title: "Trending 20 India".into(),
+            title: GLOBAL_CHART.into(),
             tracks: vec![track("b"), track("b"), track("a")],
             ..Default::default()
         });
         assert_eq!(featured(&page), (vec![track("b"), track("a")], true));
+        page.shelves[0].title = "Trending".into();
+        assert!(!featured(&page).1);
     }
 
     #[test]
@@ -2570,6 +2584,20 @@ mod home_tests {
             assert!(results[0].title().to_lowercase().contains(q));
         }
     }
+    #[test]
+    #[ignore = "live catalog metadata"]
+    fn related_songs_feed_home() {
+        let page = load_home().unwrap();
+        let seed = featured(&page).0[0].clone();
+        let tracks = radio_and_lyrics_id(&seed.video_id).0;
+        let mut history = crate::model::Listening::default();
+        history.record(seed.clone());
+        history.related.insert(seed.video_id.clone(), tracks);
+        let picks = history.picks();
+        assert!(picks.len() >= 4);
+        assert!(picks.iter().all(|t| t.video_id != seed.video_id));
+    }
+
     #[test]
     #[ignore = "live metadata check, run with isolated LOCALAPPDATA"]
     fn library_metadata() {

@@ -9,6 +9,7 @@ use crate::{
     stage::*,
     theme::*,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     base::input::{Input, InputEvent, InputState},
     *,
@@ -205,6 +206,9 @@ pub struct Shell {
     playlist_error: Option<&'static str>,
     back: Vec<Channel>,
     forward: Vec<Channel>,
+    listening: Listening,
+    listen_ms: u64,
+    related: Vec<Track>,
     queue: Queue,
     queue_scroll: UniformListScrollHandle,
     fs_queue_scroll: UniformListScrollHandle,
@@ -262,6 +266,16 @@ impl Shell {
         scene.playlists = load_playlists();
         scene.autoplay_radio = settings.autoplay_radio;
 
+        let listening = Listening::load();
+        scene.personal = listening.picks();
+        for track in &listening.plays {
+            if !scene.recent.iter().any(|t| t.video_id == track.video_id) {
+                scene.recent.push(track.clone());
+            }
+            if scene.recent.len() == 4 {
+                break;
+            }
+        }
         let cached_home = innertube::load_cached_home();
         innertube::warm_connections();
 
@@ -331,13 +345,8 @@ impl Shell {
                         this.load_and_play(track, false, cx);
                     }
                 }
-                StageAction::QueueAdd(track) => {
-                    this.ensure_art_prio(&track.thumbnail_url, false);
-                    this.queue.add(track);
-                    this.sync_room_tracks();
-                    this.panel.open(Panel::Queue, w, cx, RAIL_MS);
-                    this.sync_stage(cx);
-                }
+                StageAction::QueueAdd(track, next) => this.enqueue(track, next, w, cx),
+                StageAction::EditQueue(i, action) => this.edit_queue(i, action, cx),
                 StageAction::OpenCard(card) => {
                     this.open_card(card, cx);
                 }
@@ -420,6 +429,7 @@ impl Shell {
             let mut last_playing = false;
             let mut last_format = String::new();
             let mut last_error: Option<String> = None;
+            let mut last_tick = Instant::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(24))
@@ -431,6 +441,16 @@ impl Shell {
                 let arrived = art_poller.drain();
                 let ok = weak.update(cx, |this, cx| {
                     let mut dirty = false;
+                    let delta = last_tick.elapsed().as_millis().min(250) as u64;
+                    last_tick = Instant::now();
+                    if playing && !loading && this.listen_ms < 15000 {
+                        this.listen_ms += delta;
+                        if this.listen_ms >= 15000
+                            && let Some(track) = this.scene.current.clone()
+                        {
+                            this.record_listen(track, cx);
+                        }
+                    }
                     if !arrived.is_empty() {
                         for (url, decoded) in arrived {
                             this.cover_in_flight.remove(&url);
@@ -532,6 +552,9 @@ impl Shell {
             playlist_error: None,
             back: Vec::new(),
             forward: Vec::new(),
+            listening,
+            listen_ms: 0,
+            related: vec![],
             queue: Queue::default(),
             queue_scroll: UniformListScrollHandle::new(),
             fs_queue_scroll: UniformListScrollHandle::new(),
@@ -600,26 +623,22 @@ impl Shell {
 
     fn install_home(&mut self, page: innertube::CollectionPage, cx: &mut Context<Self>) {
         let (slides, ranked) = innertube::featured(&page);
-        if !self.scene.ranked || ranked {
-            if self.scene.trending.is_empty()
-                || self.scene.trending.get(self.scene.hero_index)
-                    != slides.get(self.scene.hero_index)
-            {
-                self.hero_last_tick = Instant::now();
-            }
-            // Vary the opening feature across launches without changing chart order.
-            if self.scene.trending.is_empty() && !slides.is_empty() {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                self.scene.hero_index =
-                    (now.as_secs() / HERO_ROTATE.as_secs()) as usize % slides.len();
-            }
-            self.scene.trending = slides;
-            self.scene.ranked = ranked;
-            if self.scene.hero_index >= self.scene.trending.len() {
-                self.scene.hero_index = 0;
-            }
+        if self.scene.trending.is_empty()
+            || self.scene.trending.get(self.scene.hero_index) != slides.get(self.scene.hero_index)
+        {
+            self.hero_last_tick = Instant::now();
+        }
+        // Vary the opening feature across launches without changing chart order.
+        if self.scene.trending.is_empty() && !slides.is_empty() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            self.scene.hero_index = (now.as_secs() / HERO_ROTATE.as_secs()) as usize % slides.len();
+        }
+        self.scene.trending = slides;
+        self.scene.ranked = ranked;
+        if self.scene.hero_index >= self.scene.trending.len() {
+            self.scene.hero_index = 0;
         }
         self.scene.home_offline = false;
         self.scene.shelves = page.shelves;
@@ -641,6 +660,14 @@ impl Shell {
             .flat_map(|list| list.tracks.iter())
             .map(|t| t.thumbnail_url.clone())
             .collect();
+        urls.extend(
+            self.scene
+                .personal
+                .iter()
+                .take(6)
+                .chain(&self.scene.recent)
+                .map(|t| t.thumbnail_url.clone()),
+        );
         for shelf in &self.scene.shelves {
             let kind = shelf.cards.first().map(|c| c.kind.as_str());
             let (tracks, cards) = match self.scene.channel {
@@ -648,7 +675,7 @@ impl Shell {
                 Channel::Albums if kind == Some("Album") => (0, usize::MAX),
                 Channel::Artists if kind == Some("Artist") => (0, usize::MAX),
                 Channel::Home => (
-                    6,
+                    16,
                     if matches!(kind, Some("Artist" | "Album")) {
                         6
                     } else {
@@ -748,6 +775,10 @@ impl Shell {
         self.settings.autoplay_radio = enabled;
         save_settings(&self.settings);
         self.scene.autoplay_radio = enabled;
+        if !enabled {
+            self.radio_seq += 1;
+            self.scene.radio_loading = false;
+        }
         if enabled
             && self.queue.upcoming.len() < 3
             && let Some(cur) = self.scene.current.clone()
@@ -804,6 +835,8 @@ impl Shell {
                     .iter()
                     .chain(self.scene.current.iter())
                     .chain(self.scene.saved.iter())
+                    .chain(&self.scene.personal)
+                    .chain(&self.scene.recent)
                     .any(|t| &t.thumbnail_url == url)
                     || self.scene.shelves.iter().any(|s| {
                         s.tracks.iter().any(|t| &t.thumbnail_url == url)
@@ -832,6 +865,72 @@ impl Shell {
         self.sync_stage(cx);
     }
 
+    fn record_listen(&mut self, track: Track, cx: &mut Context<Self>) {
+        let id = track.video_id.clone();
+        self.listening.record(track);
+        if !self.related.is_empty() {
+            self.listening.related.insert(id, self.related.clone());
+            self.update_mix(cx);
+        } else {
+            self.listening.save();
+            let key = id.clone();
+            let job = cx.background_spawn(async move { innertube::radio_and_lyrics_id(&key).0 });
+            cx.spawn(async move |weak, cx| {
+                let tracks = job.await;
+                let _ = weak.update(cx, |this, cx| {
+                    if !tracks.is_empty() && this.listening.plays.iter().any(|t| t.video_id == id) {
+                        this.listening
+                            .related
+                            .insert(id, tracks.into_iter().take(20).collect());
+                        this.update_mix(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn update_mix(&mut self, cx: &mut Context<Self>) {
+        self.listening.save();
+        self.scene.personal = self.listening.picks();
+        self.request_shelf_art();
+        self.sync_stage(cx);
+    }
+
+    fn enqueue(&mut self, track: Track, next: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_art_prio(&track.thumbnail_url, false);
+        if next {
+            self.queue.play_next(track);
+        } else {
+            self.queue.add(track);
+        }
+        self.queue_scroll.scroll_to_item(
+            if next {
+                0
+            } else {
+                self.queue.upcoming.len() - 1
+            },
+            if next {
+                ScrollStrategy::Top
+            } else {
+                ScrollStrategy::Bottom
+            },
+        );
+        if !self.panel.showing(Panel::Queue) {
+            self.panel.open(Panel::Queue, w, cx, RAIL_MS);
+        }
+        self.sync_stage(cx);
+    }
+
+    fn edit_queue(&mut self, i: usize, action: QueueEdit, cx: &mut Context<Self>) {
+        self.queue.edit(i, action);
+        if matches!(action, QueueEdit::First) {
+            self.queue_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.fs_queue_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        self.sync_stage(cx);
+    }
+
     fn fetch_radio(&mut self, track: &Track, replace: bool, cx: &mut Context<Self>) {
         self.radio_seq += 1;
         let seq = self.radio_seq;
@@ -857,6 +956,7 @@ impl Shell {
                     .map(|t| t.video_id.clone())
                     .unwrap_or_default();
                 if !radio.is_empty() {
+                    this.related = radio.iter().take(20).cloned().collect();
                     let urls: Vec<String> = radio
                         .iter()
                         .take(16)
@@ -884,6 +984,10 @@ impl Shell {
     fn load_and_play(&mut self, track: Track, refresh_radio: bool, cx: &mut Context<Self>) {
         let vid = track.video_id.clone();
         let thumb_url = track.thumbnail_url.clone();
+        self.radio_seq += 1;
+        self.scene.radio_loading = false;
+        self.related.clear();
+        self.listen_ms = 0;
         self.scene.current = Some(track.clone());
         self.scene.playing = true;
         self.scene.stream_loading = true;
@@ -903,7 +1007,7 @@ impl Shell {
         }
 
         if refresh_radio {
-            self.queue.clear_upcoming();
+            self.queue.keep_manual();
             if self.settings.autoplay_radio {
                 self.fetch_radio(&track, true, cx);
             } else {
@@ -977,6 +1081,9 @@ impl Shell {
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
         let Some(cur) = self.scene.current.clone() else {
+            if let Some(track) = self.queue.take(0, None) {
+                self.load_and_play(track, false, cx);
+            }
             return;
         };
         if self.loaded_video_id.as_deref() != Some(cur.video_id.as_str())
@@ -1687,7 +1794,7 @@ impl Shell {
                         cx.stop_propagation();
                         match area {
                             WindowControlArea::Min => window.minimize_window(),
-                            WindowControlArea::Max => window.zoom_window(),
+                            WindowControlArea::Max => toggle_maximized(window),
                             WindowControlArea::Close => window.remove_window(),
                             WindowControlArea::Drag => unreachable!(),
                         }
@@ -1778,6 +1885,23 @@ impl Shell {
                     .min_w(px(0.))
                     .truncate()
                     .child(greeting()),
+            );
+        }
+        if !self.search_active && self.scene.channel == Channel::Home {
+            row = row.child(
+                button(
+                    "refresh-home",
+                    "Refresh music",
+                    Icon::Refresh,
+                    if self.scene.home_loading {
+                        Kind::Disabled
+                    } else {
+                        Kind::Plain
+                    },
+                    window,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_home(cx))),
             );
         }
         row.child(pill.flex_shrink_0())
@@ -2291,13 +2415,22 @@ impl Shell {
             7.,
             t,
         );
-        let title = cur.map_or("Choose a song", |c| c.title.as_str());
+        let title = cur
+            .or_else(|| self.queue.peek())
+            .map_or("Choose a song", |c| c.title.as_str());
         let artist = if self.scene.stream_error.is_some() {
             "Playback failed · Retry"
         } else if self.scene.stream_loading {
             "Connecting…"
         } else {
-            cur.map_or("Search to play", |c| c.artist.as_str())
+            cur.map_or(
+                if self.queue.peek().is_some() {
+                    "Up next"
+                } else {
+                    "Search to play"
+                },
+                |c| c.artist.as_str(),
+            )
         };
         let meta = div()
             .id("dock-meta")
@@ -2451,7 +2584,9 @@ impl Shell {
             }
             transport =
                 transport.child(key.on_click(cx.listener(move |this, _, w, cx| match id {
-                    "play" if this.scene.current.is_none() => this.search(w, cx),
+                    "play" if this.scene.current.is_none() && this.queue.upcoming.is_empty() => {
+                        this.search(w, cx)
+                    }
                     "random" => this.shuffle(cx),
                     "previous" => this.advance(false, cx),
                     "play" => this.toggle(cx),
@@ -2658,6 +2793,32 @@ impl Shell {
                     this.sync_stage(cx);
                 })),
             )
+            .when(!self.listening.plays.is_empty(), |menu| {
+                menu.child(
+                    button(
+                        if prefix == "fs" {
+                            "fs-clear-history"
+                        } else {
+                            "clear-history"
+                        },
+                        "Clear listening history",
+                        Icon::Trash,
+                        Kind::Plain,
+                        w,
+                        cx,
+                    )
+                    .w_full()
+                    .justify_start()
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .child(type_line(13., 20., t.text).child("Clear listening history"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.listening = Listening::default();
+                        this.scene.recent.clear();
+                        this.update_mix(cx);
+                    })),
+                )
+            })
     }
 
     fn toggle_fs_pane(&mut self, pane: FsPane, cx: &mut Context<Self>) {
@@ -3193,11 +3354,12 @@ impl Shell {
                                     .map(|i| {
                                         let (key, tr) = items[i].clone();
                                         let owner = owner.clone();
-                                        let dur = if tr.duration > 0. {
-                                            timestamp(tr.duration, false)
-                                        } else {
-                                            "—".into()
-                                        };
+                                        let handle = owner.clone();
+                                        let controls = queue_actions(i, len, t, move |edit, cx| {
+                                            let _ = handle.update(cx, |this, cx| {
+                                                this.edit_queue(i, edit, cx)
+                                            });
+                                        });
                                         div()
                                             .id(("fs-q-item", key))
                                             .w_full()
@@ -3213,11 +3375,7 @@ impl Shell {
                                             .hover(move |s| s.bg(t.text.opacity(CONTROL)))
                                             .child(thumb(&covers, &tr.thumbnail_url, 36., 4., t))
                                             .child(track_text(&tr, t.text, t))
-                                            .child(
-                                                type_line(12., 16., t.secondary)
-                                                    .font(numbers())
-                                                    .child(dur),
-                                            )
+                                            .child(controls)
                                             .on_click(move |_, _, cx| {
                                                 let _ = owner.update(cx, |this, cx| {
                                                     let cur = this.scene.current.clone();
@@ -3302,7 +3460,9 @@ impl Shell {
                     ),
             )
             .child(type_line(13., 20., t.secondary).mb(px(8.)).child(
-                if self.scene.stream_loading {
+                if self.scene.current.is_none() {
+                    "Choose a song or press Play to start the queue"
+                } else if self.scene.stream_loading {
                     "Loading…"
                 } else if self.scene.playing {
                     "Now playing"
@@ -3335,18 +3495,41 @@ impl Shell {
                 .items_center()
                 .justify_between()
                 .mb(px(8.))
-                .child(type_line(13., 20., t.secondary).truncate().child(
-                    if self.scene.queue_label.is_empty() {
-                        format!("Next from {}", self.session.name())
-                    } else {
-                        self.scene.queue_label.clone()
-                    },
-                ))
+                .child(
+                    type_line(13., 20., t.secondary)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(if self.scene.current.is_none() {
+                            "Your queue".into()
+                        } else if self.scene.queue_label.is_empty() {
+                            format!("Next from {}", self.session.name())
+                        } else {
+                            self.scene.queue_label.clone()
+                        }),
+                )
                 .child(
                     type_line(12., 16., t.secondary)
                         .font(numbers())
                         .child(len.to_string()),
-                ),
+                )
+                .when(len > 0, |row| {
+                    row.child(
+                        div()
+                            .id("clear-queue")
+                            .cursor_pointer()
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .hover(move |s| s.bg(t.text.opacity(HOVER)))
+                            .child(type_line(13., 22., t.text).child("Clear"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.radio_seq += 1;
+                                this.scene.radio_loading = false;
+                                this.queue.clear_upcoming();
+                                this.sync_stage(cx);
+                            })),
+                    )
+                }),
         );
         if len == 0 {
             return body
@@ -3362,11 +3545,10 @@ impl Shell {
                     .map(|i| {
                         let (key, tr) = items[i].clone();
                         let owner = owner.clone();
-                        let dur = if tr.duration > 0. {
-                            timestamp(tr.duration, false)
-                        } else {
-                            "—".into()
-                        };
+                        let handle = owner.clone();
+                        let controls = queue_actions(i, len, t, move |edit, cx| {
+                            let _ = handle.update(cx, |this, cx| this.edit_queue(i, edit, cx));
+                        });
                         div()
                             .id(("entry", key))
                             .w_full()
@@ -3388,7 +3570,7 @@ impl Shell {
                             .focus_visible(move |s| s.border_color(t.accent_primary))
                             .child(thumb(&covers, &tr.thumbnail_url, 36., 4., t))
                             .child(track_text(&tr, t.text, t))
-                            .child(type_line(12., 16., t.secondary).font(numbers()).child(dur))
+                            .child(controls)
                             .on_key_down(nav_arrows)
                             .on_click(move |_, w, cx| {
                                 let _ = owner.update(cx, |this, cx| {
@@ -3530,6 +3712,17 @@ impl Shell {
             .track_scroll(&self.search_scroll)
             .overflow_y_scroll();
         for (i, tr) in self.search_results.iter().enumerate() {
+            let buttons = match tr {
+                Hit::Song(song) if target.is_none() => {
+                    let handle = cx.weak_entity();
+                    let song = song.clone();
+                    Some(song_actions(t, move |next, w, cx| {
+                        let _ =
+                            handle.update(cx, |this, cx| this.enqueue(song.clone(), next, w, cx));
+                    }))
+                }
+                _ => None,
+            };
             let pick = tr.clone();
             let selected = i == self.result;
             let playing = self.scene.playing
@@ -3613,6 +3806,7 @@ impl Shell {
                                 .child(tr.subtitle()),
                         ),
                     )
+                    .children(buttons)
                     .child(
                         type_line(13., 18., t.secondary)
                             .font(numbers())
@@ -3759,8 +3953,25 @@ fn nav_arrows(e: &KeyDownEvent, w: &mut Window, cx: &mut App) {
     cx.stop_propagation();
 }
 
+fn toggle_maximized(window: &Window) {
+    // gpui-fast 0.1.25 only maximizes on Windows, even when already maximized.
+    #[cfg(target_os = "windows")]
+    if window.is_maximized() {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
+
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(win) = handle.as_raw()
+        {
+            // SAFETY: the borrowed handle belongs to this live GPUI window.
+            unsafe { ShowWindowAsync(win.hwnd.get() as _, SW_RESTORE) };
+        }
+        return;
+    }
+    window.zoom_window();
+}
+
 fn greeting() -> String {
-    // The Home feed is localized to India.
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

@@ -34,6 +34,8 @@ pub enum Icon {
     Home,
     Expand,
     ChevronDown,
+    ChevronUp,
+    PlayNext,
     Refresh,
     Sidebar,
     Compass,
@@ -103,6 +105,10 @@ pub fn icon(symbol: Icon, color: Hsla, side: f32) -> impl IntoElement {
             r#"<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/>"#
         }
         Expand => r#"<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>"#,
+        ChevronUp => r#"<path d="m6 15 6-6 6 6"/>"#,
+        PlayNext => {
+            r#"<path d="M3 5h18M3 11h9M3 17h9"/><path d="m16 11 6 4-6 4z" fill="currentColor"/>"#
+        }
         ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
         Sidebar => r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>"#,
         Compass => r#"<circle cx="12" cy="12" r="10"/><path d="m16.5 7.5-3 6-6 3 3-6z"/>"#,
@@ -210,6 +216,7 @@ pub fn button(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
+        .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
         .accessibility_id(id)
         .flex()
         .items_center()
@@ -349,4 +356,82 @@ pub fn scroll_area(
         cx,
     );
     (handle, movement)
+}
+
+struct Hint(&'static str);
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        type_line(13., 20., t.text)
+            .bg(t.surface)
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .child(self.0)
+    }
+}
+
+fn row_action(id: &'static str, label: &'static str, symbol: Icon, t: Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tooltip(move |_, cx| cx.new(|_| Hint(label)).into())
+        .focusable()
+        .tab_stop(true)
+        .size(px(28.))
+        .flex_shrink_0()
+        .rounded(px(14.))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(t.white.opacity(0.17)))
+        .focus_visible(move |s| s.bg(t.accent_primary.opacity(0.32)))
+        .child(icon(symbol, t.text, 16.))
+}
+
+pub fn song_actions(
+    t: Theme,
+    enqueue: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let mut bar = div().flex().items_center().flex_shrink_0();
+    for (id, label, symbol, next) in [
+        ("play-next", "Play next", Icon::PlayNext, true),
+        ("enqueue", "Add to queue", Icon::Plus, false),
+    ] {
+        let enqueue = enqueue.clone();
+        bar = bar.child(row_action(id, label, symbol, t).on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            enqueue(next, w, cx);
+        }));
+    }
+    bar
+}
+
+pub fn queue_actions(
+    i: usize,
+    len: usize,
+    t: Theme,
+    edit: impl Fn(crate::model::QueueEdit, &mut App) + Clone + 'static,
+) -> Div {
+    use crate::model::QueueEdit::*;
+    let mut bar = div().flex().items_center().flex_shrink_0();
+    for (id, label, symbol, action, enabled) in [
+        ("first", "Play next", Icon::PlayNext, First, i > 1),
+        ("up", "Move up", Icon::ChevronUp, Up, i > 0),
+        ("down", "Move down", Icon::ChevronDown, Down, i + 1 < len),
+        ("remove", "Remove from queue", Icon::Close, Remove, true),
+    ] {
+        let edit = edit.clone();
+        if enabled {
+            bar = bar.child(row_action(id, label, symbol, t).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                edit(action, cx);
+            }));
+        } else {
+            bar = bar.child(div().w(px(28.)));
+        }
+    }
+    bar
 }

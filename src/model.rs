@@ -103,11 +103,87 @@ pub enum Repeat {
     One,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+pub struct Listening {
+    pub plays: Vec<Track>,
+    pub related: std::collections::HashMap<String, Vec<Track>>,
+}
+
+impl Listening {
+    pub fn load() -> Self {
+        data_dir()
+            .and_then(|d| std::fs::read(d.join("listening.json")).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Some(dir) = data_dir()
+            && let Ok(bytes) = serde_json::to_vec(self)
+        {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("listening.json"), bytes);
+        }
+    }
+
+    pub fn record(&mut self, track: Track) {
+        self.plays.insert(0, track);
+        self.plays.truncate(16);
+        self.related
+            .retain(|id, _| self.plays.iter().any(|t| &t.video_id == id));
+    }
+
+    // Give each listen a turn, including repeats. Skip already heard songs.
+    pub fn picks(&self) -> Vec<Track> {
+        let mut seen: std::collections::HashSet<_> =
+            self.plays.iter().map(|t| &t.video_id).collect();
+        let mut titles: std::collections::HashSet<_> = self
+            .plays
+            .iter()
+            .map(|t| crate::innertube::home_title(&t.title))
+            .collect();
+        let mut picks = Vec::new();
+        let mut sources: Vec<_> = self
+            .plays
+            .iter()
+            .filter_map(|t| self.related.get(&t.video_id).map(|r| r.iter()))
+            .collect();
+        loop {
+            let before = picks.len();
+            for source in &mut sources {
+                if let Some(song) = source.find(|t| {
+                    !t.thumbnail_url.is_empty()
+                        && seen.insert(&t.video_id)
+                        && titles.insert(crate::innertube::home_title(&t.title))
+                }) {
+                    picks.push(song.clone());
+                    if picks.len() == 16 {
+                        return picks;
+                    }
+                }
+            }
+            if before == picks.len() {
+                return picks;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum QueueEdit {
+    First,
+    Up,
+    Down,
+    Remove,
+}
+
 #[derive(Default)]
 pub struct Queue {
     pub upcoming: Vec<(usize, Track)>,
     previous: Vec<Track>,
     serial: usize,
+    manual: std::collections::HashSet<usize>,
+    original: Vec<usize>,
     pub shuffled: bool,
 }
 
@@ -118,7 +194,7 @@ impl Queue {
     }
 
     pub fn reset(&mut self, order: &[Track], current_id: &str) {
-        self.upcoming.clear();
+        self.clear_upcoming();
         self.previous.clear();
         let index = order
             .iter()
@@ -136,10 +212,11 @@ impl Queue {
     }
 
     pub fn replace_upcoming(&mut self, tracks: Vec<Track>, current_id: &str) {
-        self.upcoming.clear();
+        self.keep_manual();
+        let start = self.upcoming.len();
         self.append_unique(tracks, current_id);
         if self.shuffled {
-            self.shuffle();
+            self.shuffle_from(start);
         }
     }
 
@@ -156,10 +233,46 @@ impl Queue {
 
     pub fn clear_upcoming(&mut self) {
         self.upcoming.clear();
+        self.manual.clear();
+        self.original.clear();
+    }
+
+    pub fn keep_manual(&mut self) {
+        self.upcoming.retain(|(id, _)| self.manual.contains(id));
+    }
+
+    pub fn edit(&mut self, i: usize, edit: QueueEdit) {
+        if i >= self.upcoming.len() {
+            return;
+        }
+        let entry = self.upcoming.remove(i);
+        let to = match edit {
+            QueueEdit::First => 0,
+            QueueEdit::Up => i.saturating_sub(1),
+            QueueEdit::Down => (i + 1).min(self.upcoming.len()),
+            QueueEdit::Remove => {
+                self.manual.remove(&entry.0);
+                return;
+            }
+        };
+        self.manual.insert(entry.0);
+        self.upcoming.insert(to, entry);
+        if self.shuffled {
+            // Apply the same move to the order restored when shuffle is turned off.
+            let id = self.upcoming[to].0;
+            self.original.retain(|old| *old != id);
+            self.original.insert(to.min(self.original.len()), id);
+        }
+    }
+
+    pub fn play_next(&mut self, track: Track) {
+        self.add(track);
+        self.edit(self.upcoming.len() - 1, QueueEdit::First);
     }
 
     pub fn add(&mut self, track: Track) {
         self.push(track);
+        self.manual.insert(self.serial);
     }
 
     pub fn peek(&self) -> Option<&Track> {
@@ -167,15 +280,26 @@ impl Queue {
     }
 
     pub fn shuffle(&mut self) {
+        self.shuffle_from(0);
+    }
+
+    fn shuffle_from(&mut self, start: usize) {
+        self.original = self.upcoming.iter().map(|e| e.0).collect();
         let mut seed = self.serial.wrapping_mul(7919).wrapping_add(1337);
-        for i in (1..self.upcoming.len()).rev() {
+        for i in (start + 1..self.upcoming.len()).rev() {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            self.upcoming.swap(i, seed % (i + 1));
+            self.upcoming.swap(i, start + seed % (i + 1 - start));
         }
     }
 
     pub fn restore_order(&mut self) {
-        self.upcoming.sort_by_key(|e| e.0);
+        self.upcoming.sort_by_key(|e| {
+            self.original
+                .iter()
+                .position(|id| *id == e.0)
+                .unwrap_or(usize::MAX)
+        });
+        self.original.clear();
     }
 
     pub fn take(&mut self, index: usize, current: Option<Track>) -> Option<Track> {
@@ -184,6 +308,9 @@ impl Queue {
         }
         if let Some(cur) = current {
             self.previous.push(cur);
+        }
+        for (id, _) in &self.upcoming[..=index] {
+            self.manual.remove(id);
         }
         let chosen = self.upcoming[index].1.clone();
         self.previous
@@ -382,6 +509,48 @@ mod tests {
         assert_eq!(f.sample(now).0, before);
         f.finish();
         assert_eq!(f.sample(now), ([0., 0., 1.], false));
+    }
+
+    #[test]
+    fn personal_mix_weights_repeats_and_skips_recent() {
+        let mut h = Listening::default();
+        let song = |id: &str| Track {
+            title: id.into(),
+            thumbnail_url: "art".into(),
+            ..sample(id)
+        };
+        for id in ["b", "a", "a"] {
+            h.record(song(id));
+        }
+        h.related
+            .insert("a".into(), vec![song("b"), song("x"), song("y")]);
+        h.related.insert("b".into(), vec![song("x"), song("z")]);
+        assert_eq!(h.picks(), vec![song("x"), song("y"), song("z")]);
+    }
+
+    #[test]
+    fn manual_queue_survives_radio_and_edits() {
+        let mut q = Queue::default();
+        q.add(sample("b"));
+        q.play_next(sample("a"));
+        q.replace_upcoming(vec![sample("b"), sample("c")], "now");
+        assert_eq!(q.peek(), Some(&sample("a")));
+        assert_eq!(q.upcoming.len(), 3);
+        q.edit(2, QueueEdit::Up);
+        q.edit(0, QueueEdit::Down);
+        q.edit(1, QueueEdit::Remove);
+        q.shuffle();
+        q.restore_order();
+        assert_eq!(q.take(0, None), Some(sample("c")));
+        assert_eq!(q.peek(), Some(&sample("b")));
+        q.clear_upcoming();
+        assert!(q.peek().is_none());
+        q.shuffled = true;
+        q.reset(&[sample("a"), sample("b"), sample("c")], "a");
+        q.play_next(sample("x"));
+        q.restore_order();
+        assert_eq!(q.peek(), Some(&sample("x")));
+        assert_eq!(q.upcoming[1].1, sample("b"));
     }
 
     #[test]

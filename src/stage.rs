@@ -80,7 +80,8 @@ pub enum StageAction {
     Save(Track),
     Play(Track),
     PlayFromQueue(usize),
-    QueueAdd(Track),
+    QueueAdd(Track, bool),
+    EditQueue(usize, QueueEdit),
     OpenCard(BrowseCard),
     PlayCurrent,
     Shuffle,
@@ -105,6 +106,7 @@ pub struct StageState {
     pub tracks: Vec<Track>,
     pub trending: Vec<Track>,
     pub ranked: bool,
+    pub personal: Vec<Track>,
     pub recent: Vec<Track>,
     pub home_loading: bool,
     pub home_offline: bool,
@@ -136,6 +138,7 @@ impl Default for StageState {
             tracks: Vec::new(),
             trending: Vec::new(),
             ranked: false,
+            personal: vec![],
             recent: vec![],
             home_loading: false,
             home_offline: false,
@@ -452,13 +455,9 @@ impl Stage {
                         type_line((13. * scale).max(11.), 20. * scale, t.text)
                             .font_weight(FontWeight::BOLD)
                             .child(if self.scene.ranked {
-                                if width < 600. {
-                                    "T R E N D I N G"
-                                } else {
-                                    "T R E N D I N G   I N   I N D I A"
-                                }
+                                "Trending worldwide"
                             } else {
-                                "F E A T U R E D"
+                                "Featured"
                             }),
                     ),
             );
@@ -485,6 +484,7 @@ impl Stage {
             );
         }
         let queue_track = track.clone();
+        let next_track = track.clone();
         let play = button(
             "home-hero-play",
             if active { "Pause" } else { "Play" },
@@ -523,9 +523,9 @@ impl Stage {
         .rounded(px(24.))
         .border_1()
         .border_color(t.white.opacity(0.60))
-        .on_click(
-            cx.listener(move |_, _, _, cx| cx.emit(StageAction::QueueAdd(queue_track.clone()))),
-        );
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(StageAction::QueueAdd(queue_track.clone(), false))
+        }));
         banner = banner.child(words).child(
             div()
                 .absolute()
@@ -535,6 +535,23 @@ impl Stage {
                 .items_center()
                 .gap(px(18. * scale))
                 .child(play)
+                .child(
+                    button(
+                        "hero-next-track",
+                        "Play next",
+                        Icon::PlayNext,
+                        Kind::Plain,
+                        window,
+                        cx,
+                    )
+                    .size(px(36. * scale))
+                    .rounded(px(24.))
+                    .border_1()
+                    .border_color(t.white.opacity(0.6))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(StageAction::QueueAdd(next_track.clone(), true))
+                    })),
+                )
                 .child(add),
         );
         if count > 1 {
@@ -1162,7 +1179,21 @@ impl Stage {
                     } else {
                         "—".into()
                     };
-                    row.child(heart)
+                    let handle = owner.clone();
+                    let actions = if is_room {
+                        queue_actions(i, order.len(), t, move |action, cx| {
+                            let _ = handle
+                                .update(cx, |_, cx| cx.emit(StageAction::EditQueue(i, action)));
+                        })
+                    } else {
+                        song_actions(t, move |next, _, cx| {
+                            let _ = handle.update(cx, |_, cx| {
+                                cx.emit(StageAction::QueueAdd(record.clone(), next))
+                            });
+                        })
+                    };
+                    row.child(actions)
+                        .child(heart)
                         .child(
                             type_line(12., 16., t.secondary)
                                 .font(numbers())
@@ -1203,6 +1234,16 @@ impl Stage {
                 w,
                 cx,
             ))
+    }
+
+    fn enqueue_buttons(&self, track: &Track, t: Theme, cx: &Context<Self>) -> Div {
+        let owner = cx.weak_entity();
+        let track = track.clone();
+        song_actions(t, move |next, _, cx| {
+            let _ = owner.update(cx, |_, cx| {
+                cx.emit(StageAction::QueueAdd(track.clone(), next))
+            });
+        })
     }
 
     fn browse_feed(
@@ -1318,6 +1359,7 @@ impl Stage {
         if !home || self.scene.home_offline {
             view = view.child(head);
         }
+        let mut displayed = std::collections::HashSet::new();
         if home {
             let hero_h = (width * 0.23).min(height * 0.44).clamp(182., 362.);
             view = view.child(self.hero_carousel(width, hero_h, window, cx));
@@ -1327,7 +1369,7 @@ impl Stage {
                 self.scene
                     .shelves
                     .iter()
-                    .find(|s| !s.tracks.is_empty() && !crate::innertube::is_trending(&s.title))
+                    .find(|s| !s.tracks.is_empty() && crate::innertube::is_trending(&s.title))
                     .map(|s| ("Quick picks", &s.tracks))
             };
             if let Some((name, tracks)) = quick {
@@ -1351,6 +1393,7 @@ impl Stage {
                         || shown.insert(crate::innertube::home_title(&t.title))
                 });
                 for (i, track) in picks.take(n).enumerate() {
+                    displayed.insert(crate::innertube::home_title(&track.title));
                     let (v, state) = lift(("quick-hover", i), window, cx);
                     let play = track.clone();
                     row = row.child(
@@ -1384,7 +1427,7 @@ impl Stage {
                                     .truncate()
                                     .child(track.title.clone()),
                             )
-                            .child(icon(Icon::Play, t.text, 17.))
+                            .child(self.enqueue_buttons(track, t, cx))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(StageAction::Play(play.clone()))
                             })),
@@ -1403,6 +1446,37 @@ impl Stage {
                 .map(Tile::Song)
                 .collect::<Vec<_>>()
         };
+        if home {
+            let mut add_songs = |name: &str, tracks: &[Track]| {
+                let mut artists = std::collections::HashSet::new();
+                let songs = tracks
+                    .iter()
+                    .take(16)
+                    .filter(|t| {
+                        !name.to_lowercase().starts_with("new music")
+                            || (!t.title.to_lowercase().contains("backing track")
+                                && artists.insert(&t.artist))
+                    })
+                    .filter(|t| displayed.insert(crate::innertube::home_title(&t.title)))
+                    .take(cols)
+                    .cloned()
+                    .map(Tile::Song)
+                    .collect::<Vec<_>>();
+                if !songs.is_empty() {
+                    groups.push((name.into(), songs));
+                }
+            };
+            add_songs("Made for you", &self.scene.personal);
+            for prefix in ["new music", "trending"] {
+                if let Some(shelf) = shelves
+                    .iter()
+                    .find(|s| !s.tracks.is_empty() && s.title.to_lowercase().starts_with(prefix))
+                {
+                    add_songs(&shelf.title, &shelf.tracks);
+                }
+            }
+        }
+        let song_rows = groups.len();
         match channel {
             Channel::Saved => groups.push((String::new(), saved())),
             Channel::Library => {
@@ -1496,7 +1570,7 @@ impl Stage {
                     ));
                 }
                 if home {
-                    groups.sort_by_key(|(_, tiles)| match tiles.first() {
+                    groups[song_rows..].sort_by_key(|(_, tiles)| match tiles.first() {
                         Some(Tile::Card(c)) if c.kind == "Album" => 0,
                         Some(Tile::Card(_)) => 1,
                         _ => 2,
@@ -1642,6 +1716,17 @@ impl Stage {
                                     cx.stop_propagation();
                                     cx.emit(StageAction::RemoveSong(id.clone()));
                                 })),
+                        );
+                    }
+                    if let Tile::Song(song) = tile {
+                        art = art.child(
+                            self.enqueue_buttons(song, t, cx)
+                                .absolute()
+                                .top(px(6.))
+                                .left(px(6.))
+                                .rounded(px(16.))
+                                .bg(t.black.opacity(0.78))
+                                .opacity(v),
                         );
                     }
                     let mut tile = div()

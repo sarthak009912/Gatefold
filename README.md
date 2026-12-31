@@ -18,13 +18,15 @@ Press **Ctrl+K** to search for a song, artist, or album. Use **↑** and **↓**
 
 **Follow the lyrics.** Click the cover in the player to open Now Playing. Select a synced line to jump to that verse, or drag across the waveform to find a moment by ear.
 
-**Choose what comes next.** Open Up Next to see the queue. Use the **+** beside a song to save it to a playlist. Turn on autoplay radio in Settings to keep listening after the queue ends.
+**Find your next song.** Home shows the worldwide chart and new music videos. After you listen for 15 seconds, Made for you starts using related songs from your last 16 listens. Clear listening history in Settings to reset your picks.
+
+**Choose what comes next.** Hover over a song cover to play it next or add it to the queue. Open Up next to move songs, remove them, or clear the queue. The **+** in the bottom player saves the current song to a playlist.
 
 ## Updates and your library
 
 To update, close Gatefold and replace your copy of `Gatefold.exe` with the [latest download](https://github.com/sarthak009912/Gatefold/releases/latest/download/Gatefold.exe).
 
-Gatefold stores liked songs, playlists, preferences, and cached data separately in `%LOCALAPPDATA%\Gatefold`. To back up your library, close the app and copy that folder. The Home greeting uses your Windows username locally.
+Gatefold stores liked songs, playlists, listening history, preferences, and cached data separately in `%LOCALAPPDATA%\Gatefold`. To back up your library, close the app and copy that folder. The Home greeting uses your Windows username locally.
 
 ## Online services
 
